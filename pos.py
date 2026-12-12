@@ -252,7 +252,8 @@ def _render_menu_panel(category_names, products):
             with cols[idx % 3]:
                 src = _get_product_img_src(product["image_url"])
                 img_html = (
-                    f'<img src="{src}" style="width:100%; height:160px; object-fit:cover; border-radius:12px; margin-bottom:10px;">'                    if src
+                    f'<img src="{src}" style="width:100%; height:160px; object-fit:cover; border-radius:12px; margin-bottom:10px;">'
+                    if src
                     else '<div style="width:100%; height:160px; background:#F5EBE0; border-radius:12px; margin-bottom:10px; display:flex; align-items:center; justify-content:center; font-size:40px;">☕</div>'
                 )
 

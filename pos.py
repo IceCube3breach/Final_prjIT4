@@ -254,7 +254,7 @@ def _render_menu_panel(category_names, products):
                 img_html = (
                     f'<img src="{src}" style="width:100%; height:160px; object-fit:cover; border-radius:12px; margin-bottom:10px;">'
                     if src
-                    else '<div style="width:100%; height:160px; background:#F5EBE0; border-radius:12px; margin-bottom:10px; display:flex; align-items:center; justify-content:center; font-size:40px;">☕</div>'
+                    else '<div style="width:100%; height:160px; background:#FFFFFF; border-radius:12px; margin-bottom:10px; display:flex; align-items:center; justify-content:center; font-size:40px;">☕</div>'
                 )
 
                 st.markdown(

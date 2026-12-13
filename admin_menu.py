@@ -4,19 +4,12 @@ import pandas as pd
 import streamlit as st
 
 
-def _ensure_menu_columns(get_conn):
-    """Ensures image_url and cup size columns exist in SQLite without breaking old DBs."""
+def _ensure_image_column(get_conn):
     with get_conn() as conn:
-        for alter_sql in [
-            "ALTER TABLE products ADD COLUMN image_url TEXT DEFAULT ''",
-            "ALTER TABLE categories ADD COLUMN has_cup_sizes INTEGER DEFAULT 1",
-            "ALTER TABLE products ADD COLUMN medium_addon REAL DEFAULT 15.0",
-            "ALTER TABLE products ADD COLUMN large_addon REAL DEFAULT 30.0",
-        ]:
-            try:
-                conn.execute(alter_sql)
-            except sqlite3.OperationalError:
-                pass
+        try:
+            conn.execute("ALTER TABLE products ADD COLUMN image_url TEXT DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
 
 
 def _save_uploaded_image(uploaded_file, link_text):
@@ -31,22 +24,16 @@ def _save_uploaded_image(uploaded_file, link_text):
 
 
 def render_menu_tab(current_user_id, get_conn, log_activity):
-    _ensure_menu_columns(get_conn)
-    left, right = st.columns(2, gap="large")
+    _ensure_image_column(get_conn)
+    left, right = st.columns(2)
 
     # ==========================================================================
-    # LEFT COLUMN: ADD / REMOVE CATEGORY & ADD PRODUCT (WITH PHOTO & CUP SIZES)
+    # LEFT COLUMN: ADD / REMOVE CATEGORY & ADD PRODUCT (WITH PHOTO)
     # ==========================================================================
     with left.container(border=True):
         st.subheader("Add Category")
         cat = st.text_input("Category name", key="new_category_name")
         desc = st.text_input("Category description", key="new_category_desc")
-        has_sizes = st.checkbox(
-            "Ask for cup size & ounces (12 oz / 16 oz / 22 oz) in POS",
-            value=True,
-            key="new_category_sizes",
-        )
-
         if st.button("Save Category", type="primary"):
             if not cat.strip():
                 st.warning("Enter a category name first.")
@@ -54,8 +41,8 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                 try:
                     with get_conn() as conn:
                         conn.execute(
-                            "INSERT INTO categories(category_name, description, has_cup_sizes) VALUES(?,?,?)",
-                            (cat.strip(), desc.strip(), 1 if has_sizes else 0),
+                            "INSERT INTO categories(category_name,description) VALUES(?,?)",
+                            (cat.strip(), desc.strip()),
                         )
                     log_activity(current_user_id, "Added Category", cat.strip())
                     st.success("Category saved.")
@@ -63,24 +50,23 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                 except sqlite3.IntegrityError:
                     st.error("That category already exists.")
 
-        # --- REMOVE CATEGORY ---
+        # --- REMOVE CATEGORY WITH 🗑️ ICON ---
         with get_conn() as conn:
             cat_rows = conn.execute(
                 """
-                SELECT c.category_id, c.category_name, c.has_cup_sizes, COUNT(p.product_id) AS item_count
+                SELECT c.category_id, c.category_name, COUNT(p.product_id) AS item_count
                 FROM categories c
                 LEFT JOIN products p ON c.category_id = p.category_id
-                GROUP BY c.category_id, c.category_name, c.has_cup_sizes
+                GROUP BY c.category_id, c.category_name
                 ORDER BY c.category_name
                 """
             ).fetchall()
 
         if cat_rows:
-            with st.expander("🗑️ Manage / Remove Categories", expanded=False):
+            with st.expander("🗑️ Remove Category", expanded=False):
                 for cr in cat_rows:
                     c_name, c_del = st.columns([4, 1], vertical_alignment="center")
-                    size_badge = "🥤 Sizes ON" if cr["has_cup_sizes"] else "🍽️ Single Size"
-                    c_name.write(f'**{cr["category_name"]}** ({cr["item_count"]} items • {size_badge})')
+                    c_name.write(f'**{cr["category_name"]}** ({cr["item_count"]} items)')
                     if c_del.button("🗑️", key=f"del_cat_{cr['category_id']}", help=f"Remove {cr['category_name']}"):
                         if cr["item_count"] > 0:
                             st.error(f'Cannot remove **{cr["category_name"]}** while it still has products.')
@@ -94,29 +80,17 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
         st.divider()
         st.subheader("Add Product")
         with get_conn() as conn:
-            cats = conn.execute(
-                "SELECT category_id, category_name, has_cup_sizes FROM categories ORDER BY category_name"
-            ).fetchall()
+            cats = conn.execute("SELECT category_id,category_name FROM categories ORDER BY category_name").fetchall()
 
         if cats:
-            cmap = {r["category_name"]: r for r in cats}
+            cmap = {r["category_name"]: r["category_id"] for r in cats}
             category = st.selectbox("Category", list(cmap))
-            selected_cat_row = cmap[category]
-
             name = st.text_input("Product name", key="new_product_name")
             detail = st.text_area("Short description", key="new_product_desc", height=75)
-            price = st.number_input("Base / Small (12 oz) price (₱)", min_value=0.0, value=100.0, step=5.0)
-
-            # Show cup size add-on pricing only if category uses cup sizes
-            if selected_cat_row["has_cup_sizes"]:
-                s1, s2 = st.columns(2)
-                med_addon = s1.number_input("Medium (16 oz) add-on (+₱)", min_value=0.0, value=15.0, step=5.0)
-                lrg_addon = s2.number_input("Large (22 oz) add-on (+₱)", min_value=0.0, value=30.0, step=5.0)
-            else:
-                med_addon, lrg_addon = 0.0, 0.0
-
+            price = st.number_input("Selling price (₱)", min_value=0.0, value=100.0, step=5.0)
             status = st.selectbox("Availability", ["Available", "Unavailable"])
 
+            # Optional image upload or link for new product
             img_file = st.file_uploader(
                 "Upload product photo (optional)",
                 type=["png", "jpg", "jpeg", "webp"],
@@ -131,19 +105,9 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                     final_img = _save_uploaded_image(img_file, img_link)
                     with get_conn() as conn:
                         conn.execute(
-                            """INSERT INTO products(category_id, product_name, description, price,
-                                                    availability, image_url, medium_addon, large_addon)
-                               VALUES(?,?,?,?,?,?,?,?)""",
-                            (
-                                selected_cat_row["category_id"],
-                                name.strip(),
-                                detail.strip(),
-                                price,
-                                status,
-                                final_img,
-                                med_addon,
-                                lrg_addon,
-                            ),
+                            """INSERT INTO products(category_id,product_name,description,price,availability,image_url)
+                               VALUES(?,?,?,?,?,?)""",
+                            (cmap[category], name.strip(), detail.strip(), price, status, final_img),
                         )
                     log_activity(current_user_id, "Added Product", name.strip())
                     st.success("Product added.")
@@ -157,12 +121,8 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
     with right.container(border=True):
         st.subheader("Link Recipe Ingredients")
         with get_conn() as conn:
-            products = conn.execute(
-                "SELECT product_id, product_name, availability, price, medium_addon, large_addon, image_url FROM products ORDER BY product_name"
-            ).fetchall()
-            ingredients = conn.execute(
-                "SELECT ingredient_id, ingredient_name, unit FROM ingredients ORDER BY ingredient_name"
-            ).fetchall()
+            products = conn.execute("SELECT product_id,product_name FROM products ORDER BY product_name").fetchall()
+            ingredients = conn.execute("SELECT ingredient_id,ingredient_name,unit FROM ingredients ORDER BY ingredient_name").fetchall()
 
         if products and ingredients:
             pmap = {r["product_name"]: r["product_id"] for r in products}
@@ -174,8 +134,8 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
             if st.button("Save Recipe Ingredient"):
                 with get_conn() as conn:
                     conn.execute(
-                        """INSERT INTO recipe_items(product_id, ingredient_id, quantity_used)
-                           VALUES(?,?,?) ON CONFLICT(product_id, ingredient_id)
+                        """INSERT INTO recipe_items(product_id,ingredient_id,quantity_used)
+                           VALUES(?,?,?) ON CONFLICT(product_id,ingredient_id)
                            DO UPDATE SET quantity_used=excluded.quantity_used""",
                         (pmap[product], imap[ingredient], amount),
                     )
@@ -183,7 +143,7 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                 st.success("Recipe saved.")
                 st.rerun()
 
-            # --- REMOVE LINKED RECIPE INGREDIENT ---
+            # --- REMOVE LINKED RECIPE INGREDIENT WITH 🗑️ ICON ---
             with get_conn() as conn:
                 linked = conn.execute(
                     """
@@ -204,72 +164,129 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                         if r_del.button(
                             "🗑️",
                             key=f"del_ri_{pmap[product]}_{lr['ingredient_id']}",
-                                                        help=f"Remove {lr['ingredient_name']} from {product}",
+                            help=f"Remove {lr['ingredient_name']} from {product}",
                         ):
                             with get_conn() as conn:
                                 conn.execute(
                                     "DELETE FROM recipe_items WHERE product_id=? AND ingredient_id=?",
                                     (pmap[product], lr["ingredient_id"]),
                                 )
-                            log_activity(current_user_id, "Removed Recipe Item", f"{product}: {lr['ingredient_name']}")
+                            log_activity(current_user_id, "Removed Recipe Ingredient", f"{product}: {lr['ingredient_name']}")
                             st.rerun()
+        else:
+            st.info("Add at least one product and one ingredient first.")
 
         st.divider()
-        st.subheader("Update Product Status, Sizes & Photo")
-        if products:
-            prod_lookup = {r["product_name"]: r for r in products}
-            edit_name = st.selectbox("Select product to update", list(prod_lookup), key="edit_prod_select")
-            edit_row = prod_lookup[edit_name]
+        st.subheader("Product Availability & Removal")
+        with get_conn() as conn:
+            rows = conn.execute(
+                """SELECT p.product_id,p.product_name,c.category_name,p.price,p.availability
+                   FROM products p JOIN categories c ON c.category_id=p.category_id
+                   ORDER BY p.product_name"""
+            ).fetchall()
 
-            new_avail = st.selectbox(
-                "Availability",
-                ["Available", "Unavailable"],
-                index=0 if edit_row["availability"] == "Available" else 1,
-                key="edit_prod_avail",
-            )
-            e1, e2, e3 = st.columns(3)
-            new_price = e1.number_input(
-                "Base Price (₱)",
-                min_value=0.0,
-                value=float(edit_row["price"]),
-                step=5.0,
-                key="edit_price",
-            )
-            new_med = e2.number_input(
-                "16 oz (+₱)",
-                min_value=0.0,
-                value=float(edit_row["medium_addon"] or 15.0),
-                step=5.0,
-                key="edit_med",
-            )
-            new_lrg = e3.number_input(
-                "22 oz (+₱)",
-                min_value=0.0,
-                value=float(edit_row["large_addon"] or 30.0),
-                step=5.0,
-                key="edit_lrg",
-            )
+        if rows:
+            for r in rows:
+                a, b, c, d = st.columns([2.6, 1.4, 1.3, 0.7], vertical_alignment="center")
+                a.write(f'**{r["product_name"]}** · {r["category_name"]}')
+                b.caption(f'₱{r["price"]:,.2f} · {r["availability"]}')
+                new = "Unavailable" if r["availability"] == "Available" else "Available"
 
+                if c.button("Set " + new, key=f"availability_{r['product_id']}"):
+                    with get_conn() as conn:
+                        conn.execute("UPDATE products SET availability=? WHERE product_id=?", (new, r["product_id"]))
+                    log_activity(current_user_id, "Changed Availability", f'{r["product_name"]}: {new}')
+                    st.rerun()
+                if d.button("🗑️", key=f"del_prod_{r['product_id']}", help=f"Delete {r['product_name']}"):
+                    try:
+                        with get_conn() as conn:
+                            conn.execute("DELETE FROM recipe_items WHERE product_id=?", (r["product_id"],))
+                            conn.execute("DELETE FROM products WHERE product_id=?", (r["product_id"],))
+                        log_activity(current_user_id, "Removed Product", r["product_name"])
+                        st.success(f'Removed **{r["product_name"]}**.')
+                        st.rerun()
+                    except sqlite3.IntegrityError:
+                        st.error(
+                            f'Cannot delete **{r["product_name"]}** because it has past order records. '
+                            "Set it to **Unavailable** instead so it hides from the menu."
+                        )
+        else:
+            st.info("No products have been added.")
+
+        # --- UPDATE PHOTO FOR ANY EXISTING PRODUCT ---
+        st.divider()
+        st.subheader("🖼️ Update Existing Product Photo")
+        if rows:
+            edit_map = {r["product_name"]: r["product_id"] for r in rows}
+            target_prod = st.selectbox("Select existing product", list(edit_map.keys()), key="edit_img_prod")
             new_file = st.file_uploader(
-                "Replace photo (optional)",
+                "Upload new photo",
                 type=["png", "jpg", "jpeg", "webp"],
-                key="edit_prod_file",
+                key="edit_img_file",
             )
-            new_url = st.text_input(
-                "Or update image URL",
-                value=edit_row["image_url"] or "",
-                key="edit_prod_url",
-            )
+            new_url = st.text_input("Or paste new image URL", placeholder="https://...", key="edit_img_url")
 
-            if st.button("Save Product Changes", type="primary"):
-                updated_img = _save_uploaded_image(new_file, new_url)
-                with get_conn() as conn:
-                    conn.execute(
-                        """UPDATE products
-                           SET availability=?, price=?, medium_addon=?, large_addon=?, image_url=?
-                           WHERE product_id=?""",
-                        (new_avail, new_price, new_med, new_lrg, updated_img, edit_row["product_id"]),
-                    )
-                log_activity(current_user_id, "Updated Product", edit_name)
-                st.success(f"Updated **{edit_name}**.")
-                st.rerun()
+            if st.button("Save Product Photo", type="primary", use_container_width=True):
+                final_img = _save_uploaded_image(new_file, new_url)
+                if not final_img:
+                    st.warning("Please upload a photo or paste an image link first.")
+                else:
+                    with get_conn() as conn:
+                        conn.execute(
+                            "UPDATE products SET image_url = ? WHERE product_id = ?",
+                            (final_img, edit_map[target_prod]),
+                        )
+                    log_activity(current_user_id, "Updated Product Photo", target_prod)
+                    st.success(f"Photo updated for **{target_prod}**!")
+                    st.rerun()
+        else:
+            st.info("Add a product first to update its photo.")
+
+    # ==========================================================================
+    # BOTTOM: PRODUCT COST & ESTIMATED PROFIT TABLE
+    # ==========================================================================
+    with st.container(border=True):
+        st.subheader("Product Cost & Estimated Profit")
+        with get_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.product_name, p.price,
+                COALESCE(SUM(ri.quantity_used * COALESCE((
+                    SELECT pi.unit_cost FROM purchase_items pi
+                    JOIN purchases pu ON pu.purchase_id = pi.purchase_id
+                    WHERE pi.ingredient_id = ri.ingredient_id AND pu.status = 'Received'
+                    ORDER BY pi.purchase_item_id DESC LIMIT 1
+                ), 0)), 0) AS ingredient_cost
+                FROM products p
+                LEFT JOIN recipe_items ri ON ri.product_id = p.product_id
+                GROUP BY p.product_id
+                ORDER BY p.product_name
+                """
+            ).fetchall()
+
+        if rows:
+            df = pd.DataFrame([dict(r) for r in rows])
+            df["Estimated Profit"] = df["price"] - df["ingredient_cost"]
+            df.columns = [
+                "Product",
+                "Selling Price (₱)",
+                "Ingredient Cost (₱)",
+                "Estimated Profit (₱)",
+            ]
+            st.dataframe(
+                df.style.format(
+                    {
+                        "Selling Price (₱)": "₱{:,.2f}",
+                        "Ingredient Cost (₱)": "₱{:,.2f}",
+                        "Estimated Profit (₱)": "₱{:,.2f}",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "Estimate only: it uses the latest received purchase cost and does not include labor, rent, or utilities."
+            )
+        else:
+            st.info("Cost estimates appear after you add products and recipe ingredients.")
+

@@ -4,6 +4,29 @@ import sqlite3
 import streamlit as st
 from database import db_session
 
+DRINK_CATEGORIES = {"coffee", "drinks", "non-coffee", "milktea"}
+SIZE_OPTIONS = ["Small (8 oz)", "Medium (12 oz)", "Large (16 oz)"]
+SIZE_META = {
+    "Small (8 oz)": {"label": "Small", "oz": "8 oz", "scale": 8.0 / 12.0},
+    "Medium (12 oz)": {"label": "Medium", "oz": "12 oz", "scale": 1.0},
+    "Large (16 oz)": {"label": "Large", "oz": "16 oz", "scale": 16.0 / 12.0},
+}
+
+
+def _is_drink_category(category_name: str) -> bool:
+    return (category_name or "").strip().lower() in DRINK_CATEGORIES
+
+
+def _calc_size_price(base_price: float, size_option: str, large_addon: float = 30.0) -> float:
+    """Calculates selling price per size using 12oz Medium as the base price.
+    Small subtracts the same amount that Large adds."""
+    if size_option == "Small (8 oz)":
+        return float(max(0.0, base_price - large_addon))
+    if size_option == "Large (16 oz)":
+        return float(base_price + large_addon)
+    return float(base_price)
+
+
 # ============================================================================
 # 1. DATA & IMAGE HELPERS
 # ============================================================================
@@ -64,16 +87,20 @@ def _fetch_menu_data(get_conn):
     return [c["category_name"] for c in categories], products
 
 
-def _add_to_cart(product, size_label=None, oz=None, addon=0.0):
+def _add_to_cart(product, size_option=None):
     pid = int(product["product_id"])
     base_price = float(product["price"])
-    final_price = base_price + float(addon)
+    lrg_addon = float(product.get("large_addon", 30.0))
+    is_drink = _is_drink_category(product.get("category_name", ""))
 
-    if size_label and oz:
-        size_text = f"{size_label} ({oz})"
-        cart_key = f"{pid}_{oz}"
-        display_name = f"{product['product_name']} — {size_text}"
+    if is_drink:
+        size_option = size_option or "Medium (12 oz)"
+        final_price = _calc_size_price(base_price, size_option, lrg_addon)
+        cart_key = f"{pid}_{size_option}"
+        display_name = f"{product['product_name']} — {size_option}"
     else:
+        size_option = None
+        final_price = base_price
         cart_key = f"{pid}_regular"
         display_name = product["product_name"]
 
@@ -83,48 +110,56 @@ def _add_to_cart(product, size_label=None, oz=None, addon=0.0):
     else:
         cart[cart_key] = {
             "product_id": pid,
+            "base_name": product["product_name"],
             "name": display_name,
+            "base_price": base_price,
+            "large_addon": lrg_addon,
+            "is_drink": is_drink,
+            "size_option": size_option,
             "price": final_price,
             "quantity": 1,
         }
 
 
 # ============================================================================
-# 2. CUP SIZE & OUNCES MODAL
+# 2. CUP SIZE & OUNCES MODAL (8oz Small / 12oz Medium Default / 16oz Large)
 # ============================================================================
 @st.dialog("Select Cup Size & Ounces")
 def _open_size_modal(product):
     base_price = float(product["price"])
-    med_addon = float(product.get("medium_addon", 15.0))
     lrg_addon = float(product.get("large_addon", 30.0))
 
-    size_options = [
-        {"label": "Small", "oz": "12 oz", "addon": 0.0},
-        {"label": "Medium", "oz": "16 oz", "addon": med_addon},
-        {"label": "Large", "oz": "22 oz", "addon": lrg_addon},
+    small_price = _calc_size_price(base_price, "Small (8 oz)", lrg_addon)
+    small_diff = base_price - small_price
+    small_tag = f"-₱{small_diff:,.0f}" if small_diff > 0 else "0.67× recipe"
+    large_tag = f"+₱{lrg_addon:,.0f}" if lrg_addon > 0 else "1.33× recipe"
+
+    modal_choices = [
+        ("Small (8 oz)", small_tag),
+        ("Medium (12 oz)", "Default • Base"),
+        ("Large (16 oz)", large_tag),
     ]
 
     st.markdown(f"### ☕ {product['product_name']}")
-    st.caption(f"Base Price (12 oz): ₱{base_price:,.2f} • Choose cup size:")
+    st.caption(f"Base Recipe Size: Medium (12 oz) • Base Price: ₱{base_price:,.2f}")
     st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
 
-    for opt in size_options:
-        final_price = base_price + opt["addon"]
-        addon_tag = f"+₱{opt['addon']:,.0f}" if opt["addon"] > 0 else "Base"
-        btn_text = f"{opt['label']} ({opt['oz']})  —  ₱{final_price:,.2f} ({addon_tag})"
+    for size_opt, tag in modal_choices:
+        final_price = _calc_size_price(base_price, size_opt, lrg_addon)
+        btn_text = f"{size_opt}  —  ₱{final_price:,.2f} ({tag})"
 
         if st.button(
             btn_text,
-            key=f"modal_{product['product_id']}_{opt['oz']}",
-            type="primary",
+            key=f"modal_{product['product_id']}_{size_opt}",
+            type="primary" if size_opt == "Medium (12 oz)" else "secondary",
             use_container_width=True,
         ):
-            _add_to_cart(product, size_label=opt["label"], oz=opt["oz"], addon=opt["addon"])
+            _add_to_cart(product, size_option=size_opt)
             st.rerun()
 
 
 # ============================================================================
-# 3. DATABASE CHECKOUT & INVENTORY LOGIC
+# 3. DATABASE CHECKOUT & INVENTORY LOGIC (WITH 12OZ BASELINE SCALING)
 # ============================================================================
 def _process_checkout(user_id, cart, subtotal, discount, total, received, method):
     with db_session() as conn:
@@ -133,10 +168,13 @@ def _process_checkout(user_id, cart, subtotal, discount, total, received, method
             row = conn.execute("SELECT user_id FROM users ORDER BY user_id LIMIT 1").fetchone()
             active_cashier_id = row["user_id"] if row else 1
 
-        # Step A: Calculate total ingredients needed across all cart items
+        # Step A: Calculate total scaled ingredients needed across all cart items
         ingredient_needs = {}
         for item in cart.values():
             pid = item["product_id"]
+            size_opt = item.get("size_option")
+            scale = SIZE_META[size_opt]["scale"] if size_opt in SIZE_META else 1.0
+
             recipe = conn.execute(
                 """
                 SELECT ri.ingredient_id, ri.quantity_used, i.ingredient_name, i.quantity, i.unit
@@ -158,7 +196,10 @@ def _process_checkout(user_id, cart, subtotal, discount, total, received, method
                         "unit": row["unit"],
                     },
                 )
-                ingredient_needs[iid]["amount"] += float(row["quantity_used"]) * item["quantity"]
+                scaled_usage = float(row["quantity_used"]) * scale * item["quantity"]
+                ingredient_needs[iid]["amount"] = round(
+                    ingredient_needs[iid]["amount"] + scaled_usage, 4
+                )
 
         # Step B: Verify sufficient stock before saving
         for need in ingredient_needs.values():
@@ -191,18 +232,19 @@ def _process_checkout(user_id, cart, subtotal, discount, total, received, method
                 (order_id, pid, item["quantity"], item["price"], line_total),
             )
 
-        # Step E: Deduct ingredients and log stock movement
+        # Step E: Deduct scaled ingredients and log stock movement
         for iid, need in ingredient_needs.items():
+            deduct_qty = round(need["amount"], 2)
             conn.execute(
                 "UPDATE ingredients SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE ingredient_id = ?",
-                (need["amount"], iid),
+                (deduct_qty, iid),
             )
             conn.execute(
                 """
                 INSERT INTO stock_movements(ingredient_id, user_id, movement_type, quantity, reason)
                 VALUES(?, ?, 'Stock Out', ?, ?)
                 """,
-                (iid, active_cashier_id, need["amount"], f"Order #{order_id} recipe usage"),
+                (iid, active_cashier_id, deduct_qty, f"Order #{order_id} recipe usage"),
             )
 
         # Step F: Log cashier activity
@@ -254,7 +296,7 @@ def _render_menu_panel(category_names, products):
                 img_html = (
                     f'<img src="{src}" style="width:100%; height:160px; object-fit:cover; border-radius:12px; margin-bottom:10px;">'
                     if src
-                    else '<div style="width:100%; height:160px; background:#FFFFFF; border-radius:12px; margin-bottom:10px; display:flex; align-items:center; justify-content:center; font-size:40px;">☕</div>'
+                    else '<div style="width:100%; height:160px; background:#7F5539; border-radius:12px; margin-bottom:10px; display:flex; align-items:center; justify-content:center; font-size:40px;">☕</div>'
                 )
 
                 st.markdown(
@@ -267,7 +309,7 @@ def _render_menu_panel(category_names, products):
                 )
                 if st.button("+ ADD TO ORDER", key=f"add_{product['product_id']}", type="primary", use_container_width=True):
                     prod_dict = dict(product)
-                    if int(prod_dict.get("has_cup_sizes", 1)) == 1:
+                    if _is_drink_category(prod_dict.get("category_name", "")):
                         _open_size_modal(prod_dict)
                     else:
                         _add_to_cart(prod_dict)
@@ -333,6 +375,33 @@ def _render_order_panel(user_id):
                 if b3.button("Remove", key=f"rem_{cart_key}", use_container_width=True):
                     del cart[cart_key]
                     st.rerun()
+
+                # Inline Size Selector right inside Current Order for drink categories
+                if item.get("is_drink"):
+                    current_size = item.get("size_option") or "Medium (12 oz)"
+                    new_size = st.selectbox(
+                        "Size",
+                        SIZE_OPTIONS,
+                        index=SIZE_OPTIONS.index(current_size),
+                        key=f"size_sel_{cart_key}",
+                    )
+                    if new_size != current_size:
+                        base_p = float(item.get("base_price", item["price"]))
+                        lrg_a = float(item.get("large_addon", 30.0))
+                        new_price = _calc_size_price(base_p, new_size, lrg_a)
+                        new_key = f"{item['product_id']}_{new_size}"
+
+                        updated_item = dict(item)
+                        updated_item["size_option"] = new_size
+                        updated_item["price"] = new_price
+                        updated_item["name"] = f"{item.get('base_name', item['name'])} — {new_size}"
+
+                        del cart[cart_key]
+                        if new_key in cart:
+                            cart[new_key]["quantity"] += updated_item["quantity"]
+                        else:
+                            cart[new_key] = updated_item
+                        st.rerun()
 
         st.divider()
         st.markdown('<div class="section-tag">Order Summary</div>', unsafe_allow_html=True)
@@ -429,6 +498,21 @@ def _render_order_panel(user_id):
 # 5. MAIN ENTRY POINT
 # ============================================================================
 def render_pos_terminal(user_id, get_conn):
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stColumn"] > div[data-testid="stVerticalBlock"] > div[data-testid="stVerticalBlockBorderWrapper"],
+        div[data-testid="stColumn"] div[data-testid="stVerticalBlock"][style*="border"],
+        div[data-testid="stColumn"] div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlock"] {
+            background-color: #FFFFFF !important;
+            border-radius: 16px !important;
+            padding: 18px !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
     st.session_state.setdefault("cart", {})
     st.session_state.setdefault("selected_category", "All")
     st.session_state.setdefault("payment_method", "Cash")

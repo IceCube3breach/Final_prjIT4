@@ -275,31 +275,13 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
         cmap = {r["category_name"]: r["category_id"] for r in cats}
         imap = {f'{r["ingredient_name"]} ({r["unit"]})': r["ingredient_id"] for r in stock}
 
-        if cmap and imap:
+        if cmap:
             v = st.session_state.get("add_form_version", 0)  # changes to clear the form
             category = st.selectbox("Category", list(cmap), key=f"new_cat_{v}")
             name = st.text_input("Product name", key=f"new_name_{v}")
             detail = st.text_area("Short description", key=f"new_desc_{v}", height=75)
             price = st.number_input("Selling price (₱)", min_value=0.0, value=100.0, step=5.0, key=f"new_price_{v}")
             status = st.selectbox("Availability", ["Available", "Unavailable"], key=f"new_status_{v}")
-
-            st.markdown("**Ingredients (required)**")
-            table = st.data_editor(
-                pd.DataFrame({"Ingredient": pd.Series(dtype="object"), "Quantity": pd.Series(dtype="float")}),
-                key=f"new_recipe_{v}",
-                num_rows="dynamic",
-                hide_index=True,
-                use_container_width=True,
-                column_config={
-                    "Ingredient": st.column_config.SelectboxColumn(options=list(imap), required=True),
-                    "Quantity": st.column_config.NumberColumn("Quantity per serving", min_value=0.01, required=True),
-                },
-            )
-            recipe = {
-                imap[row["Ingredient"]]: float(row["Quantity"])
-                for _, row in table.iterrows()
-                if row["Ingredient"] in imap and pd.notna(row["Quantity"])
-            }
 
             # Optional image upload or link for new product
             img_file = st.file_uploader(
@@ -312,20 +294,14 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
             if st.button("Add Product", type="primary"):
                 if not name.strip():
                     st.warning("Enter a product name.")
-                elif not recipe:
-                    st.warning("List at least one ingredient and its quantity.")
                 else:
                     final_img = _save_uploaded_image(img_file, img_link)
                     try:
                         with get_conn() as conn:
-                            new_id = conn.execute(
+                            conn.execute(
                                 """INSERT INTO products(category_id,product_name,description,price,availability,image_url)
                                    VALUES(?,?,?,?,?,?)""",
                                 (cmap[category], name.strip(), detail.strip(), price, status, final_img),
-                            ).lastrowid
-                            conn.executemany(
-                                "INSERT INTO recipe_items(product_id,ingredient_id,quantity_used) VALUES(?,?,?)",
-                                [(new_id, i, q) for i, q in recipe.items()],
                             )
                         log_activity(current_user_id, "Added Product", name.strip())
                         st.session_state["add_form_version"] = v + 1
@@ -333,7 +309,7 @@ def render_menu_tab(current_user_id, get_conn, log_activity):
                     except sqlite3.IntegrityError as e:
                         st.error(f"Could not add the product: {e}")
         else:
-            st.info("Add a category and at least one ingredient before adding products.")
+            st.info("Add a category before adding products.")
 
     # ==========================================================================
     # RIGHT COLUMN: RECIPES, AVAILABILITY/REMOVAL & UPDATE EXISTING PHOTO

@@ -4,6 +4,9 @@ import uuid
 import pandas as pd
 import streamlit as st
 
+DELETE_PASSWORD = "ADMINPERMITDELETE"
+RESET_PASSWORD = "ADMINPERMITRESET"
+
 
 def _ensure_image_column(get_conn):
     for sql in (
@@ -111,31 +114,28 @@ def _render_sales_management_panel(current_user_id, get_conn, log_activity):
                     f"**Step 2 Verification:** You are about to permanently delete **Order #{chosen_sale['order_id']}** "
                     f"(₱{float(chosen_sale['total_amount'] or 0):,.2f})."
                 )
-                step2_check = st.checkbox(
-                    f"Yes, permanently delete Order #{chosen_sale['order_id']}",
-                    key=f"chk_del_sale_{chosen_sale['order_id']}",
-                )
-                step2_code = st.text_input(
-                    "Type DELETE to confirm",
-                    key=f"txt_del_sale_{chosen_sale['order_id']}",
-                    placeholder="DELETE",
+                delete_password = st.text_input(
+                    "Enter the deletion password",
+                    type="password",
+                    key=f"pw_del_sale_{chosen_sale['order_id']}",
                 )
 
                 c_confirm, c_cancel = st.columns(2)
-                can_confirm_del = step2_check and step2_code.strip().upper() == "DELETE"
                 if c_confirm.button(
                     "Confirm & Delete Order",
                     type="primary",
-                    disabled=not can_confirm_del,
                     key=f"btn_confirm_del_{chosen_sale['order_id']}",
                     use_container_width=True,
                 ):
-                    with get_conn() as conn:
-                        conn.execute("DELETE FROM order_items WHERE order_id=?", (chosen_sale["order_id"],))
-                        conn.execute("DELETE FROM orders WHERE order_id=?", (chosen_sale["order_id"],))
-                    log_activity(current_user_id, "Deleted Sale", f"Order #{chosen_sale['order_id']}")
-                    st.session_state["pending_delete_order_id"] = None
-                    _flash(f"Order #{chosen_sale['order_id']} has been deleted.")
+                    if delete_password != DELETE_PASSWORD:
+                        st.error("Wrong password. Nothing was deleted.")
+                    else:
+                        with get_conn() as conn:
+                            conn.execute("DELETE FROM order_items WHERE order_id=?", (chosen_sale["order_id"],))
+                            conn.execute("DELETE FROM orders WHERE order_id=?", (chosen_sale["order_id"],))
+                        log_activity(current_user_id, "Deleted Sale", f"Order #{chosen_sale['order_id']}")
+                        st.session_state["pending_delete_order_id"] = None
+                        _flash(f"Order #{chosen_sale['order_id']} has been deleted.")
 
                 if c_cancel.button("Cancel", key=f"btn_cancel_del_{chosen_sale['order_id']}", use_container_width=True):
                     st.session_state["pending_delete_order_id"] = None
@@ -161,35 +161,32 @@ def _render_sales_management_panel(current_user_id, get_conn, log_activity):
                     f"**Step 2 Verification:** This will erase all **{len(sales_rows)}** recorded orders "
                     f"(totaling **₱{total_sales_val:,.2f}**). This action cannot be undone."
                 )
-                reset_check = st.checkbox(
-                    "I understand that all sales records will be permanently erased.",
-                    key="chk_reset_all_sales",
-                )
-                reset_phrase = st.text_input(
-                    "Type RESET ALL SALES to confirm",
-                    key="txt_reset_all_sales",
-                    placeholder="RESET ALL SALES",
+                reset_password = st.text_input(
+                    "Enter the reset password",
+                    type="password",
+                    key="pw_reset_all_sales",
                 )
 
                 r_confirm, r_cancel = st.columns(2)
-                can_confirm_reset = reset_check and reset_phrase.strip().upper() == "RESET ALL SALES"
                 if r_confirm.button(
                     "Confirm & Reset All Sales",
                     type="primary",
-                    disabled=not can_confirm_reset,
                     key="btn_confirm_reset_all",
                     use_container_width=True,
                 ):
-                    with get_conn() as conn:
-                        conn.execute("DELETE FROM order_items")
-                        conn.execute("DELETE FROM orders")
-                        # Restart the order ID at 1
-                        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone():
-                            conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('orders','order_items')")
-                    log_activity(current_user_id, "Reset Sales", "Deleted all past sales records")
-                    st.session_state["pending_reset_all_sales"] = False
-                    st.session_state["pending_delete_order_id"] = None
-                    _flash("All past sales have been reset.")
+                    if reset_password != RESET_PASSWORD:
+                        st.error("Wrong password. Nothing was reset.")
+                    else:
+                        with get_conn() as conn:
+                            conn.execute("DELETE FROM order_items")
+                            conn.execute("DELETE FROM orders")
+                            # Restart the order ID at 1
+                            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone():
+                                conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('orders','order_items')")
+                        log_activity(current_user_id, "Reset Sales", "Deleted all past sales records")
+                        st.session_state["pending_reset_all_sales"] = False
+                        st.session_state["pending_delete_order_id"] = None
+                        _flash("All past sales have been reset.")
 
                 if r_cancel.button("Cancel", key="btn_cancel_reset_all", use_container_width=True):
                     st.session_state["pending_reset_all_sales"] = False
